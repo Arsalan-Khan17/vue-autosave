@@ -1,0 +1,45 @@
+name: Publish package
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Reject publication placeholders
+        run: |
+          if grep -R "@your-scope/vue-autosave" package.json package-lock.json README.md; then
+            echo "Replace the npm package placeholder before publishing."
+            exit 1
+          fi
+      - name: Require publication metadata
+        run: |
+          node -e "const p = require('./package.json'); for (const key of ['repository', 'homepage', 'bugs', 'author']) if (!p[key]) throw new Error('Missing package.json field: ' + key)"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run demo:typecheck
+      - run: npm run coverage
+      - run: npm run build
+      - run: npm run demo:build
+      # The first version is published by hand, so its GitHub Release must not republish it.
+      - name: Publish unless this version is already on npm
+        run: |
+          SPEC=$(node -p "const p = require('./package.json'); p.name + '@' + p.version")
+          if [ -n "$(npm view "$SPEC" version 2>/dev/null)" ]; then
+            echo "$SPEC is already published; nothing to do."
+          else
+            npm publish --access public --provenance
+          fi
