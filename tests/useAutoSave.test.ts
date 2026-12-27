@@ -722,4 +722,53 @@ describe('useAutoSave', () => {
     expect(autosave.error.value).toBe(failure);
     dispose();
   });
+
+  it('keeps a flush waiting for its running save when resumed with invalid data', async () => {
+    const form = reactive<{ value: unknown }>({ value: 'a' });
+    const gate = deferred();
+    const { autosave, dispose } = setup(form, { saveFn: () => gate.promise });
+
+    form.value = 'b';
+    const flushing = autosave.flush();
+    form.value = undefined;
+    await flushVue();
+    autosave.pause();
+    autosave.resume();
+    gate.resolve();
+    await expect(flushing).resolves.toBeUndefined();
+    expect(autosave.status.value).toBe('error');
+    dispose();
+  });
+
+  it('still saves valid data for a waiting flush when onSuccess retries with invalid data', async () => {
+    const form = reactive<{ value: unknown }>({ value: 'a' });
+    const gate = deferred();
+    const payloads: unknown[] = [];
+    const retries: unknown[] = [];
+    const { autosave, dispose } = setup(form, {
+      saveFn: async (snapshot) => {
+        payloads.push(snapshot.value);
+        if (payloads.length === 1) await gate.promise;
+      },
+      onSuccess: () => {
+        autosave.retry().catch((reason: unknown) => retries.push(reason));
+      },
+    });
+
+    form.value = 'b';
+    const first = autosave.flush();
+    form.value = 'c';
+    const second = autosave.flush();
+    await flushVue();
+    form.value = undefined;
+    await flushVue();
+    gate.resolve();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+    await flushVue();
+    expect(payloads).toEqual(['b', 'c']);
+    expect(retries[0]).toBeInstanceOf(TypeError);
+    expect(autosave.status.value).toBe('error');
+    dispose();
+  });
 });

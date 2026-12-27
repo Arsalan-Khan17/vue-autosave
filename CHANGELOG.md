@@ -4,6 +4,17 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-28
+
+### Changed
+
+- Reduced the size added to an app from about 2.0 kB to under 1.7 kB (minified and gzipped) by simplifying the internals. The API is unchanged.
+- The package now ships minified, without a source map.
+
+### Fixed
+
+- `flush()` no longer rejects early if auto-save is resumed while the data is invalid and the save it is waiting for is still running.
+
 ## [1.0.1] - 2026-12-28
 
 Documentation release. The library code is unchanged.

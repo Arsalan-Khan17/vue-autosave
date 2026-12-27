@@ -1,6 +1,6 @@
 {
   "name": "vue-autosave",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Reliable debounced auto-save composable for Vue 3",
   "author": "Arsalan Khan",
   "repository": {
@@ -28,6 +28,7 @@
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsup",
+    "size": "node scripts/check-size.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "coverage": "vitest run --coverage",

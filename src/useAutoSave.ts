@@ -1,9 +1,6 @@
 import {
   getCurrentScope,
-  isRef,
   onScopeDispose,
-  readonly,
-  ref,
   shallowReadonly,
   shallowRef,
   unref,
@@ -28,21 +25,16 @@ export class AutoSaveStoppedError extends Error {
   }
 }
 
-interface SaveItem<T> {
+interface InFlightSave<T> {
   revision: number;
   snapshot: T;
-}
-
-interface InFlightSave<T> {
-  item: SaveItem<T>;
   controller: AbortController;
-  token: number;
 }
 
 interface FlushWaiter {
-  targetRevision: number;
-  resolve(): void;
-  reject(reason: unknown): void;
+  revision: number;
+  resolve: () => void;
+  reject: (reason: unknown) => void;
 }
 
 const DEFAULT_DELAY = 800;
@@ -54,329 +46,211 @@ export function useAutoSave<T extends object>(
   options: AutoSaveOptions<T>,
 ): AutoSaveReturn {
   const delay = options.delay ?? DEFAULT_DELAY;
-  if (!Number.isFinite(delay) || delay < 0 || delay > MAX_DELAY) {
+  if (!(delay >= 0 && delay <= MAX_DELAY)) {
     throw new RangeError(`Auto-save delay must be between 0 and ${String(MAX_DELAY)} ms`);
   }
 
-  const initialSnapshot = cloneSnapshot(unref(source));
-  const statusState = ref<SaveStatus>('idle');
-  const dirtyState = ref(false);
-  const errorState = shallowRef<unknown | null>(null);
-  const lastSavedAtState = ref<Date | null>(null);
+  const status = shallowRef<SaveStatus>('idle');
+  const isDirty = shallowRef(false);
+  const error = shallowRef<unknown | null>(null);
+  const lastSavedAt = shallowRef<Date | null>(null);
 
-  let latestSnapshot = initialSnapshot;
-  let lastSavedSnapshot = initialSnapshot;
-  let latestRevision = 0;
-  let persistedThroughRevision = 0;
-  let hasPersistedSnapshot = !options.immediate;
-  let hasUncertainFailure = false;
-  // Set while the source cannot be snapshotted; latestSnapshot is then the last valid one.
+  // Snapshots are never mutated, so they can be shared freely between these variables.
+  let latest = cloneSnapshot(unref(source));
+  let saved = latest;
+  let revision = 0;
+  // True when the server state is unknown: before an immediate save, and after a failure.
+  let uncertain = options.immediate ?? false;
+  // Set while the source cannot be snapshotted; `latest` is then the last valid snapshot.
   let sourceError: { reason: unknown } | null = null;
-  let pending: SaveItem<T> | null = null;
   let inFlight: InFlightSave<T> | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let manualPaused = false;
   let stopped = false;
-  let token = 0;
-  const waiters: FlushWaiter[] = [];
+  let waiters: FlushWaiter[] = [];
 
-  const isEnabled = (): boolean => {
-    const enabled = options.enabled;
-    return enabled === undefined ? true : isRef(enabled) ? enabled.value : enabled;
-  };
-  // Function calls keep TypeScript from narrowing state that callbacks can change.
-  const isStopped = (): boolean => stopped;
-  const hasInFlight = (): boolean => inFlight !== null;
-  const isPaused = (): boolean => manualPaused || !isEnabled();
+  const isPaused = (): boolean => manualPaused || !(unref(options.enabled) ?? true);
+  // A function call keeps TypeScript from narrowing state that callbacks can change.
+  const isBusyOrStopped = (): boolean => stopped || inFlight !== null;
 
-  const clearTimer = (): void => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  };
-
-  const updateDirty = (): void => {
-    if (stopped) return;
-    dirtyState.value =
-      sourceError !== null ||
-      hasUncertainFailure ||
-      !hasPersistedSnapshot ||
-      !snapshotsEqual(latestSnapshot, lastSavedSnapshot);
-  };
-
-  const settleSatisfiedWaiters = (): void => {
-    for (let index = waiters.length - 1; index >= 0; index -= 1) {
-      const waiter = waiters[index];
-      if (waiter && waiter.targetRevision <= persistedThroughRevision && !hasUncertainFailure) {
-        waiters.splice(index, 1);
-        waiter.resolve();
-      }
-    }
+  const resolveWaiters = (through: number): void => {
+    waiters = waiters.filter((waiter) => {
+      if (waiter.revision > through) return true;
+      waiter.resolve();
+      return false;
+    });
   };
 
   const rejectWaiters = (reason: unknown): void => {
-    const pendingWaiters = waiters.splice(0);
-    for (const waiter of pendingWaiters) waiter.reject(reason);
+    for (const waiter of waiters.splice(0)) waiter.reject(reason);
   };
 
-  const reconcilePending = (): void => {
-    if (inFlight !== null) {
-      pending = snapshotsEqual(latestSnapshot, inFlight.item.snapshot)
-        ? null
-        : { revision: latestRevision, snapshot: latestSnapshot };
-    } else if (
-      !hasUncertainFailure &&
-      hasPersistedSnapshot &&
-      snapshotsEqual(latestSnapshot, lastSavedSnapshot)
-    ) {
-      pending = null;
-      persistedThroughRevision = Math.max(persistedThroughRevision, latestRevision);
-      settleSatisfiedWaiters();
-    } else {
-      pending = { revision: latestRevision, snapshot: latestSnapshot };
-    }
-    updateDirty();
+  /** Updates `isDirty` and returns whether there is nothing left to save. */
+  const settle = (): boolean => {
+    const matches = !uncertain && snapshotsEqual(latest, saved);
+    isDirty.value = !matches || sourceError !== null;
+    // A running request may still overwrite a value that was changed back.
+    if (!matches || inFlight !== null) return false;
+    resolveWaiters(revision);
+    return true;
   };
 
-  const schedule = (): void => {
-    clearTimer();
-    if (stopped || pending === null) return;
+  /** Derives the status from the current state and schedules a save if one is needed. */
+  const refresh = (): void => {
+    if (stopped) return;
+    clearTimeout(timer);
+    const settled = settle();
     if (isPaused()) {
-      statusState.value = 'paused';
-      return;
-    }
-    if (inFlight !== null) {
-      statusState.value = 'saving';
-      return;
-    }
-
-    statusState.value = 'scheduled';
-    timer = setTimeout(() => {
-      timer = null;
-      startSave();
-    }, delay);
-  };
-
-  const handleSuccess = (completed: InFlightSave<T>): void => {
-    if (stopped || inFlight?.token !== completed.token) return;
-    inFlight = null;
-    hasPersistedSnapshot = true;
-    hasUncertainFailure = false;
-    lastSavedSnapshot = completed.item.snapshot;
-    persistedThroughRevision = Math.max(persistedThroughRevision, completed.item.revision);
-    if (snapshotsEqual(latestSnapshot, completed.item.snapshot)) {
-      persistedThroughRevision = Math.max(persistedThroughRevision, latestRevision);
-    }
-    errorState.value = sourceError?.reason ?? null;
-    lastSavedAtState.value = new Date();
-    reconcilePending();
-    settleSatisfiedWaiters();
-
-    try {
-      options.onSuccess?.(cloneSnapshot(completed.item.snapshot));
-    } catch {
-      // Consumer callbacks are observational and cannot corrupt scheduler state.
-    }
-
-    // The callback may have stopped auto-save or started another save.
-    if (isStopped() || hasInFlight()) return;
-
-    if (isPaused()) {
-      statusState.value = 'paused';
-    } else if (pending !== null) {
-      const flushNeedsPending = waiters.some(
-        (waiter) => waiter.targetRevision > persistedThroughRevision,
-      );
-      if (flushNeedsPending) startSave();
-      else if (sourceError !== null) statusState.value = 'error';
-      else schedule();
+      status.value = 'paused';
     } else if (sourceError !== null) {
-      statusState.value = 'error';
+      status.value = 'error';
+    } else if (settled) {
+      status.value = lastSavedAt.value === null ? 'idle' : 'saved';
+    } else if (inFlight !== null) {
+      status.value = 'saving';
     } else {
-      statusState.value = 'saved';
+      status.value = 'scheduled';
+      timer = setTimeout(startSave, delay);
     }
   };
 
-  const handleFailure = (completed: InFlightSave<T>, reason: unknown): void => {
-    if (stopped || inFlight?.token !== completed.token) return;
-    inFlight = null;
-    hasUncertainFailure = true;
-    errorState.value = reason;
-    pending = { revision: latestRevision, snapshot: latestSnapshot };
-    updateDirty();
-    rejectWaiters(reason);
-    // Settle the status first so a retry() or stop() inside onError is not overwritten.
-    statusState.value = isPaused() ? 'paused' : 'error';
+  /** Runs when auto-save may have been resumed. */
+  const resumeOrPause = (): void => {
+    // Without a running save, nothing else would settle these waiters while the data is invalid.
+    if (sourceError !== null && inFlight === null && !isPaused()) rejectWaiters(sourceError.reason);
+    refresh();
+  };
 
+  const notify = (callback: () => void): void => {
     try {
-      options.onError?.(reason, cloneSnapshot(completed.item.snapshot));
+      callback();
     } catch {
       // Consumer callbacks are observational and cannot corrupt scheduler state.
     }
   };
 
   function startSave(): void {
-    clearTimer();
-    if (stopped || inFlight !== null || pending === null) return;
+    clearTimeout(timer);
     if (isPaused()) {
-      statusState.value = 'paused';
+      refresh();
       return;
     }
 
-    const item = pending;
-    pending = null;
-    const current: InFlightSave<T> = {
-      item,
-      controller: new AbortController(),
-      token: ++token,
-    };
+    const snapshot = latest;
+    const current = { revision, snapshot, controller: new AbortController() };
+    const { signal } = current.controller;
     inFlight = current;
-    errorState.value = null;
-    statusState.value = 'saving';
+    error.value = null;
+    status.value = 'saving';
 
     void Promise.resolve()
-      .then(() => {
-        if (current.controller.signal.aborted) return;
-        // Hand out a copy so saveFn cannot alter the saved baseline.
-        return options.saveFn(cloneSnapshot(item.snapshot), { signal: current.controller.signal });
-      })
+      // Consumers get a copy so they cannot alter the saved baseline.
+      .then(() => (signal.aborted ? undefined : options.saveFn(cloneSnapshot(snapshot), { signal })))
       .then(
-        () => handleSuccess(current),
-        (reason: unknown) => handleFailure(current, reason),
+        () => {
+          if (inFlight !== current) return;
+          inFlight = null;
+          uncertain = false;
+          saved = snapshot;
+          error.value = sourceError?.reason ?? null;
+          lastSavedAt.value = new Date();
+          resolveWaiters(current.revision);
+          settle();
+          notify(() => options.onSuccess?.(cloneSnapshot(snapshot)));
+
+          // The callback may have stopped auto-save or started another save.
+          if (isBusyOrStopped()) return;
+          if (waiters.length > 0) startSave();
+          else refresh();
+        },
+        (reason: unknown) => {
+          if (inFlight !== current) return;
+          inFlight = null;
+          uncertain = true;
+          error.value = reason;
+          settle();
+          rejectWaiters(reason);
+          // Set the status first so a retry() or stop() inside onError is not overwritten.
+          status.value = isPaused() ? 'paused' : 'error';
+          notify(() => options.onError?.(reason, cloneSnapshot(snapshot)));
+        },
       );
   }
 
   const captureSource = (): void => {
-    let snapshot: T;
     try {
-      snapshot = cloneSnapshot(unref(source));
+      const snapshot = cloneSnapshot(unref(source));
+      if (sourceError !== null) {
+        sourceError = null;
+        error.value = null;
+      } else if (snapshotsEqual(snapshot, latest)) {
+        return;
+      }
+      latest = snapshot;
+      revision += 1;
     } catch (reason) {
-      clearTimer();
       sourceError = { reason };
-      dirtyState.value = true;
-      errorState.value = reason;
-      statusState.value = isPaused() ? 'paused' : 'error';
-      return;
+      error.value = reason;
     }
-    if (sourceError !== null) {
-      sourceError = null;
-      errorState.value = null;
-    } else if (snapshotsEqual(snapshot, latestSnapshot)) {
-      return;
-    }
-    latestSnapshot = snapshot;
-    latestRevision += 1;
   };
 
-  const handleSourceChange = (): void => {
-    if (stopped) return;
-    clearTimer();
-    captureSource();
-    if (sourceError !== null) return;
-    reconcilePending();
+  const stopSourceWatch = watch(
+    () => unref(source),
+    () => {
+      captureSource();
+      refresh();
+    },
+    { deep: true },
+  );
+  const stopEnabledWatch = watch(() => unref(options.enabled), resumeOrPause);
 
-    if (isPaused()) statusState.value = 'paused';
-    else if (inFlight !== null) statusState.value = 'saving';
-    else if (pending !== null) schedule();
-    else statusState.value = lastSavedAtState.value === null ? 'idle' : 'saved';
-  };
-
-  const continueAfterPause = (): void => {
-    if (sourceError !== null) {
-      statusState.value = 'error';
-      rejectWaiters(sourceError.reason);
-      return;
-    }
-    reconcilePending();
-    if (pending !== null) schedule();
-    else if (inFlight !== null) statusState.value = 'saving';
-    else statusState.value = lastSavedAtState.value === null ? 'idle' : 'saved';
-  };
-
-  const stopSourceWatch = watch(() => unref(source), handleSourceChange, { deep: true });
-  const stopEnabledWatch = isRef(options.enabled)
-    ? watch(options.enabled, (enabled) => {
-        if (stopped) return;
-        if (!enabled) {
-          clearTimer();
-          statusState.value = 'paused';
-        } else if (!manualPaused) {
-          continueAfterPause();
-        }
-      })
-    : undefined;
-
-  const flush = (): Promise<void> => {
-    if (stopped) return Promise.reject(new AutoSaveStoppedError());
-    if (isPaused()) return Promise.reject(new AutoSavePausedError());
+  const flush = async (): Promise<void> => {
+    if (stopped) throw new AutoSaveStoppedError();
+    if (isPaused()) throw new AutoSavePausedError();
     // Vue watchers run asynchronously, so pick up edits made earlier in this tick.
     captureSource();
-    if (sourceError !== null) return Promise.reject(sourceError.reason as Error);
-    reconcilePending();
-    if (persistedThroughRevision >= latestRevision && !hasUncertainFailure) {
-      return Promise.resolve();
+    if (sourceError !== null) {
+      refresh();
+      throw sourceError.reason;
     }
-
-    const result = new Promise<void>((resolve, reject) => {
-      waiters.push({ targetRevision: latestRevision, resolve, reject });
-    });
-    if (inFlight === null) startSave();
-    return result;
-  };
-
-  const retry = (): Promise<void> => flush();
-
-  const pause = (): void => {
-    if (stopped) return;
-    manualPaused = true;
-    clearTimer();
-    statusState.value = 'paused';
-  };
-
-  const resume = (): void => {
-    if (stopped) return;
-    manualPaused = false;
-    if (!isEnabled()) {
-      statusState.value = 'paused';
+    if (settle()) {
+      clearTimeout(timer);
       return;
     }
-    continueAfterPause();
+
+    await new Promise<void>((resolve, reject) => {
+      waiters.push({ revision, resolve, reject });
+      if (inFlight === null) startSave();
+    });
+  };
+
+  const setPaused = (value: boolean): void => {
+    manualPaused = value;
+    resumeOrPause();
   };
 
   const stop = (): void => {
-    if (stopped) return;
     stopped = true;
-    clearTimer();
-    token += 1;
+    clearTimeout(timer);
     inFlight?.controller.abort();
     inFlight = null;
-    pending = null;
     stopSourceWatch();
-    stopEnabledWatch?.();
+    stopEnabledWatch();
     rejectWaiters(new AutoSaveStoppedError());
   };
 
-  if (options.immediate) {
-    latestRevision = 1;
-    pending = { revision: latestRevision, snapshot: latestSnapshot };
-    updateDirty();
-    schedule();
-  } else if (isPaused()) {
-    statusState.value = 'paused';
-  }
-
+  refresh();
   if (getCurrentScope() !== undefined) onScopeDispose(stop);
 
   return {
-    status: readonly(statusState),
-    isDirty: readonly(dirtyState),
-    error: shallowReadonly(errorState),
-    lastSavedAt: readonly(lastSavedAtState),
+    status: shallowReadonly(status),
+    isDirty: shallowReadonly(isDirty),
+    error: shallowReadonly(error),
+    lastSavedAt: shallowReadonly(lastSavedAt),
     flush,
-    retry,
-    pause,
-    resume,
+    retry: flush,
+    pause: () => setPaused(true),
+    resume: () => setPaused(false),
     stop,
   };
 }
