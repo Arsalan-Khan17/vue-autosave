@@ -9,7 +9,7 @@ Reliable auto-save for Vue 3 forms. `useAutoSave` watches your form, waits for a
 - **One request at a time.** Saves never overlap, so an older request cannot overwrite a newer one from the same page.
 - **Accurate status.** Readonly refs tell you whether data is scheduled, saving, saved, failed or paused.
 - **Failures keep the data.** Unsaved edits stay marked as dirty and can be retried.
-- **Small and typed.** Written in TypeScript, with Vue as the only peer dependency. 11.9 kB raw / 3.0 kB gzip.
+- **Tiny and typed.** Under 1.7 kB minified and gzipped, written in TypeScript, with Vue as the only peer dependency.
 
 **[Try the demo in StackBlitz](https://stackblitz.com/github/Arsalan-Khan17/vue-autosave/tree/main/examples/basic)** or browse the [examples](https://github.com/Arsalan-Khan17/vue-autosave/tree/main/examples).
 
