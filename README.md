@@ -1,8 +1,17 @@
 # Vue AutoSave
 
+[![npm version](https://img.shields.io/npm/v/vue-autosave.svg)](https://www.npmjs.com/package/vue-autosave)
 [![CI](https://github.com/Arsalan-Khan17/vue-autosave/actions/workflows/ci.yml/badge.svg)](https://github.com/Arsalan-Khan17/vue-autosave/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/npm/l/vue-autosave.svg)](https://github.com/Arsalan-Khan17/vue-autosave/blob/main/LICENSE)
 
-Reliable, race-safe auto-save for Vue 3 forms. `useAutoSave` deep-watches a reactive object or ref, snapshots JSON-compatible data, debounces changes, and guarantees that only one save request runs at a time.
+Reliable auto-save for Vue 3 forms. `useAutoSave` watches your form, waits for a pause in typing, and saves the latest data with your own save function.
+
+- **One request at a time.** Saves never overlap, so an older request cannot overwrite a newer one from the same page.
+- **Accurate status.** Readonly refs tell you whether data is scheduled, saving, saved, failed or paused.
+- **Failures keep the data.** Unsaved edits stay marked as dirty and can be retried.
+- **Small and typed.** Written in TypeScript, with Vue as the only peer dependency. 11.9 kB raw / 3.0 kB gzip.
+
+**[Try the demo in StackBlitz](https://stackblitz.com/github/Arsalan-Khan17/vue-autosave/tree/main/examples/basic)** or browse the [examples](https://github.com/Arsalan-Khan17/vue-autosave/tree/main/examples).
 
 ## Install
 
@@ -10,22 +19,25 @@ Reliable, race-safe auto-save for Vue 3 forms. `useAutoSave` deep-watches a reac
 npm install vue-autosave
 ```
 
-Requires Vue `^3.4.0`. The package is ESM-only, has no runtime dependency besides its Vue peer, and is safe to import during SSR.
-
-The current build is 11.9 kB raw / 3.0 kB gzip (measured from `dist/index.js`; source maps and Vue excluded).
+Requires Vue 3.4 or later. The package is ESM-only and safe to import during server-side rendering.
 
 ## Quick start
 
-```ts
-import { reactive } from 'vue';
+A complete form with a status message and a Retry button:
+
+<!-- example: examples/recipes/DraftEditor.vue -->
+```vue
+<script setup lang="ts">
+import { computed, reactive } from 'vue';
 import { useAutoSave } from 'vue-autosave';
 
-const form = reactive({ title: '', description: '' });
+const props = defineProps<{ id: number; title: string; body: string }>();
 
-const autosave = useAutoSave(form, {
-  delay: 800,
+const form = reactive({ title: props.title, body: props.body });
+
+const { status, error, retry } = useAutoSave(form, {
   saveFn: async (snapshot, { signal }) => {
-    const response = await fetch('/api/drafts/123', {
+    const response = await fetch(`/api/drafts/${props.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(snapshot),
@@ -34,9 +46,189 @@ const autosave = useAutoSave(form, {
     if (!response.ok) throw new Error(`Save failed: ${response.status}`);
   },
 });
+
+const labels = {
+  idle: 'No changes yet',
+  scheduled: 'Unsaved changes',
+  saving: 'Saving…',
+  saved: 'All changes saved',
+  error: 'Could not save',
+  paused: 'Auto-save paused',
+};
+const message = computed(() => (error.value instanceof Error ? error.value.message : ''));
+
+function retryNow() {
+  // A repeated failure is shown through `status` and `error`.
+  retry().catch(() => {});
+}
+</script>
+
+<template>
+  <form @submit.prevent>
+    <label>Title <input v-model="form.title" name="title" /></label>
+    <label>Body <textarea v-model="form.body" name="body" /></label>
+
+    <p role="status">{{ labels[status] }}</p>
+    <p v-if="status === 'error'" role="alert">
+      {{ message }} <button type="button" @click="retryNow">Retry</button>
+    </p>
+  </form>
+</template>
 ```
 
-`status`, `isDirty`, `error`, and `lastSavedAt` are readonly Vue refs. Use them directly in script (`status.value`) and normally in templates (`status`, where Vue unwraps refs).
+Your `saveFn` must throw or reject when a save fails. `fetch` does not reject for HTTP errors such as 500, so check `response.ok`.
+
+The data the form starts with counts as already saved, so nothing is sent until something changes.
+
+In a `<script setup>` template, destructured refs such as `status` unwrap automatically. In script, or if you keep the result in one object, use `.value` (`autosave.status.value`).
+
+## Recipes
+
+### Load data before editing
+
+Create the form only after its data has arrived. Otherwise the loaded data looks like an edit and is saved straight back.
+
+<!-- example: examples/recipes/LoadThenEdit.vue -->
+```vue
+<script setup lang="ts">
+import { onMounted, ref } from 'vue';
+import DraftEditor from './DraftEditor.vue';
+
+const props = defineProps<{ id: number }>();
+const draft = ref<{ title: string; body: string } | null>(null);
+const failed = ref(false);
+
+onMounted(async () => {
+  try {
+    const response = await fetch(`/api/drafts/${props.id}`);
+    if (!response.ok) throw new Error(`Load failed: ${response.status}`);
+    draft.value = await response.json();
+  } catch {
+    failed.value = true;
+  }
+});
+</script>
+
+<template>
+  <DraftEditor v-if="draft" :id="id" :title="draft.title" :body="draft.body" />
+  <p v-else-if="failed" role="alert">Could not load this draft.</p>
+  <p v-else>Loading…</p>
+</template>
+```
+
+If the draft can change while this component stays mounted, load it again and add a `:key` to `DraftEditor` so that each draft gets its own form.
+
+### Save before leaving the page
+
+This uses Vue Router. `flush()` saves immediately, and rejects if the save fails or auto-save is paused, so the guard asks before discarding anything.
+
+<!-- example: examples/recipes/useLeaveGuard.ts -->
+```ts
+import { onBeforeUnmount, onMounted } from 'vue';
+import { onBeforeRouteLeave } from 'vue-router';
+import type { AutoSaveReturn } from 'vue-autosave';
+
+export function useLeaveGuard({ flush, isDirty }: Pick<AutoSaveReturn, 'flush' | 'isDirty'>) {
+  // In-app navigation: save first, and ask only if saving is not possible.
+  onBeforeRouteLeave(async () => {
+    try {
+      await flush();
+      return true;
+    } catch {
+      return !isDirty.value || window.confirm('Your changes are not saved. Leave anyway?');
+    }
+  });
+
+  // Closing or reloading the tab: the browser shows its own warning.
+  const warn = (event: BeforeUnloadEvent) => {
+    if (isDirty.value) event.preventDefault();
+  };
+  onMounted(() => window.addEventListener('beforeunload', warn));
+  onBeforeUnmount(() => window.removeEventListener('beforeunload', warn));
+}
+```
+
+Call it in a route component, next to `useAutoSave`:
+
+```ts
+const autosave = useAutoSave(form, { saveFn });
+useLeaveGuard(autosave);
+```
+
+A browser or device can still close without warning. For critical data, add an explicit Save button or a recovery copy on the server.
+
+### Let people turn auto-save off
+
+Edits made while `enabled` is false are kept, and the latest version is saved when it becomes true again. For control from code, use `pause()` and `resume()`.
+
+<!-- example: examples/recipes/PausableSettings.vue -->
+```vue
+<script setup lang="ts">
+import { reactive, ref } from 'vue';
+import { useAutoSave } from 'vue-autosave';
+
+const { save } = defineProps<{ save: (settings: { theme: string }) => Promise<void> }>();
+
+const settings = reactive({ theme: 'light' });
+const enabled = ref(true);
+
+const { status, isDirty } = useAutoSave(settings, {
+  delay: 250,
+  enabled,
+  saveFn: (snapshot) => save(snapshot),
+});
+</script>
+
+<template>
+  <label>Theme <input v-model="settings.theme" name="theme" /></label>
+  <label><input v-model="enabled" type="checkbox" /> Save automatically</label>
+  <p role="status">{{ status }}{{ isDirty ? ' (unsaved changes)' : '' }}</p>
+</template>
+```
+
+### Detect changes made somewhere else
+
+Auto-save keeps requests from one page in order. It cannot see edits from another tab or person, so let the server check a version. This example uses ETags and needs a server that supports `If-Match`:
+
+<!-- example: examples/recipes/versionedSave.ts -->
+```ts
+import type { AutoSaveOptions } from 'vue-autosave';
+
+export class ConflictError extends Error {
+  constructor() {
+    super('This draft was changed somewhere else. Reload it before saving.');
+    this.name = 'ConflictError';
+  }
+}
+
+/** `etag` is the ETag response header received when the draft was loaded. */
+export function versionedSave<T>(url: string, etag: string): AutoSaveOptions<T>['saveFn'] {
+  let current = etag;
+
+  return async (snapshot, { signal }) => {
+    const response = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'If-Match': current },
+      body: JSON.stringify(snapshot),
+      signal,
+    });
+    if (response.status === 412) throw new ConflictError();
+    if (!response.ok) throw new Error(`Save failed: ${response.status}`);
+    current = response.headers.get('ETag') ?? current;
+  };
+}
+```
+
+After a `ConflictError`, reload the draft instead of calling `retry()`, which would send the same outdated version.
+
+### Choose a delay
+
+The default is 800 ms. Use a shorter delay for small settings and a longer one for long text:
+
+```ts
+useAutoSave(settings, { delay: 250, saveFn });
+useAutoSave(article, { delay: 1_500, saveFn });
+```
 
 ## API
 
@@ -84,55 +276,14 @@ The normal path is `idle → scheduled → saving → saved`. A failed save prod
 - Sequential browser requests prevent client-side reordering, not conflicts from other tabs or users. Use an ETag, version field, or another server-side optimistic-concurrency mechanism.
 - Errors thrown by `onSuccess` or `onError` are isolated so they cannot corrupt scheduler state.
 
-## Recipes
-
-### Tune debounce
-
-Use a shorter delay for small settings and a longer delay for text-heavy drafts:
-
-```ts
-useAutoSave(settings, { delay: 250, saveFn });
-useAutoSave(article, { delay: 1_500, saveFn });
-```
-
-### Flush before Vue navigation
-
-```ts
-onBeforeRouteLeave(async () => {
-  await autosave.flush();
-});
-```
-
-This waits for known client work, but a browser process can still be terminated and a server can still reject or race the request. For critical data, pair auto-save with explicit user confirmation or server-side draft recovery.
-
-### Custom badge
-
-```vue
-<span role="status" aria-live="polite">
-  {{ autosave.status.value === 'saving' ? 'Saving…' : autosave.status.value }}
-</span>
-```
-
-## Development
-
-```sh
-npm ci
-npm run lint
-npm run typecheck
-npm run demo:typecheck
-npm test
-npm run coverage
-npm run build
-npm run demo:build
-npm pack --dry-run
-```
-
-The interactive demo lives in `examples/basic`; run it with `npx vite --config examples/basic/vite.config.ts`.
-
 ## Browser and SSR support
 
-The runtime requires Vue 3.4+, `Promise`, and `AbortController`. No `window` or `document` access occurs at module evaluation. The demo uses browser APIs, but demo code is not shipped in the npm package.
+The runtime requires Vue 3.4+, `Promise`, and `AbortController`. No `window` or `document` access occurs when the package is imported.
+
+## Contributing
+
+See [CONTRIBUTING.md](https://github.com/Arsalan-Khan17/vue-autosave/blob/main/CONTRIBUTING.md) for setup and checks, and [CHANGELOG.md](https://github.com/Arsalan-Khan17/vue-autosave/blob/main/CHANGELOG.md) for release notes. To run the demo against the source, use `npm run demo`.
 
 ## License
 
-MIT © Vue AutoSave contributors.
+[MIT](https://github.com/Arsalan-Khan17/vue-autosave/blob/main/LICENSE) © Vue AutoSave contributors.

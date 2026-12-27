@@ -4,6 +4,17 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-28
+
+Documentation release. The library code is unchanged.
+
+### Documentation
+
+- Rewrote the README around a complete form component.
+- Added recipes for loading data, leaving the page, turning auto-save off, and version conflicts.
+- Made the demo a standalone app that opens in StackBlitz.
+- Added npm keywords.
+
 ## [1.0.0] - 2026-12-28
 
 First stable release. The documented API now follows Semantic Versioning.
