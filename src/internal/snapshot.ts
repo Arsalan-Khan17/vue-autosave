@@ -35,7 +35,10 @@ function cloneValue(value: unknown, ancestors: WeakSet<object>, path: string): u
   ancestors.add(raw);
   try {
     if (Array.isArray(raw)) {
-      return raw.map((item, index) => cloneValue(item, ancestors, `${path}[${String(index)}]`));
+      // Array.from visits holes, so sparse arrays are rejected like any other undefined value.
+      return Array.from(raw as unknown[], (item, index) =>
+        cloneValue(item, ancestors, `${path}[${String(index)}]`),
+      );
     }
 
     const prototype = Object.getPrototypeOf(raw) as object | null;
@@ -45,7 +48,13 @@ function cloneValue(value: unknown, ancestors: WeakSet<object>, path: string): u
 
     const result: Record<string, unknown> = {};
     for (const key of Object.keys(raw)) {
-      result[key] = cloneValue((raw as Record<string, unknown>)[key], ancestors, `${path}.${key}`);
+      // Plain assignment would treat a "__proto__" key as the prototype instead of as data.
+      Object.defineProperty(result, key, {
+        value: cloneValue((raw as Record<string, unknown>)[key], ancestors, `${path}.${key}`),
+        configurable: true,
+        enumerable: true,
+        writable: true,
+      });
     }
     return result;
   } finally {

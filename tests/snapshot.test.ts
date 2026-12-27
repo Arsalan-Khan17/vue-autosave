@@ -34,6 +34,20 @@ describe('snapshot helpers', () => {
     expect(() => cloneSnapshot({ value })).toThrow(message);
   });
 
+  it('rejects sparse arrays instead of ignoring the hole', () => {
+    const sparse = [1, 2];
+    Reflect.deleteProperty(sparse, 0);
+    expect(() => cloneSnapshot({ list: sparse })).toThrow('$.list[0]');
+  });
+
+  it('keeps a __proto__ key as plain data', () => {
+    const source = JSON.parse('{"__proto__":{"admin":true},"a":1}') as Record<string, unknown>;
+    const cloned = cloneSnapshot(cloneSnapshot(source));
+    expect(JSON.stringify(cloned)).toBe(JSON.stringify(source));
+    expect(Object.getPrototypeOf(cloned)).toBe(Object.prototype);
+    expect(cloned.admin).toBeUndefined();
+  });
+
   it('rejects circular references with a typed error', () => {
     const circular: { self?: unknown } = {};
     circular.self = circular;

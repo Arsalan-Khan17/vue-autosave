@@ -46,14 +46,16 @@ interface FlushWaiter {
 }
 
 const DEFAULT_DELAY = 800;
+// Longer timeouts overflow a signed 32-bit integer and fire almost immediately.
+const MAX_DELAY = 2_147_483_647;
 
 export function useAutoSave<T extends object>(
   source: MaybeRef<T>,
   options: AutoSaveOptions<T>,
 ): AutoSaveReturn {
   const delay = options.delay ?? DEFAULT_DELAY;
-  if (!Number.isFinite(delay) || delay < 0) {
-    throw new RangeError('Auto-save delay must be a nonnegative finite number');
+  if (!Number.isFinite(delay) || delay < 0 || delay > MAX_DELAY) {
+    throw new RangeError(`Auto-save delay must be between 0 and ${String(MAX_DELAY)} ms`);
   }
 
   const initialSnapshot = cloneSnapshot(unref(source));
