@@ -1,6 +1,6 @@
 {
   "name": "vue-autosave",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Reliable debounced auto-save composable for Vue 3",
   "author": "Arsalan Khan",
   "repository": {
@@ -32,8 +32,9 @@
     "test:watch": "vitest",
     "coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit",
-    "demo:typecheck": "vue-tsc -p examples/basic/tsconfig.json --noEmit",
-    "demo:build": "vite build --config examples/basic/vite.config.ts",
+    "demo": "vite --config vite.demo.config.ts",
+    "demo:typecheck": "vue-tsc -p examples/basic/tsconfig.repo.json --noEmit && vue-tsc -p examples/recipes/tsconfig.json --noEmit",
+    "demo:build": "vite build --config vite.demo.config.ts",
     "lint": "eslint .",
     "prepack": "npm run build"
   },
@@ -52,13 +53,23 @@
     "vite": "8.4.6",
     "vitest": "5.1.2",
     "vue": "3.5.48",
+    "vue-router": "5.7.7",
     "vue-tsc": "3.4.4"
   },
   "keywords": [
     "vue",
-    "autosave",
+    "vue3",
+    "vuejs",
+    "vue-composable",
     "composable",
+    "composition-api",
+    "autosave",
+    "auto-save",
+    "form",
+    "forms",
+    "draft",
     "debounce",
+    "save",
     "typescript"
   ],
   "license": "MIT"

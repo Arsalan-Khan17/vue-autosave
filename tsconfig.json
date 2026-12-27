@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src", "tests", "vitest.config.ts", "tsup.config.ts", "eslint.config.js"]
+  "include": ["src", "tests", "vitest.config.ts", "tsup.config.ts", "vite.demo.config.ts", "eslint.config.js"]
 }

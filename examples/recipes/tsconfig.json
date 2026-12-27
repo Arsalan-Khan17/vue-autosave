@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "lib": ["ES2022", "DOM"],
+    "paths": { "vue-autosave": ["../../src/index.ts"] }
+  },
+  "include": ["**/*.ts", "**/*.vue"]
+}

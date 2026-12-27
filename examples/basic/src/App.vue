@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue';
 
-import { useAutoSave } from '../../../src';
+import { useAutoSave } from 'vue-autosave';
 
 interface Draft {
   title: string;
