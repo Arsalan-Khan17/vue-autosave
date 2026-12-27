@@ -294,6 +294,9 @@ describe('useAutoSave', () => {
     const saveFn = () => Promise.resolve();
     expect(() => useAutoSave(form, { delay: -1, saveFn })).toThrow(RangeError);
     expect(() => useAutoSave(form, { delay: Number.NaN, saveFn })).toThrow(RangeError);
+    expect(() => useAutoSave(form, { delay: 2_147_483_648, saveFn })).toThrow(RangeError);
+    const autosave = useAutoSave(form, { delay: 2_147_483_647, saveFn });
+    autosave.stop();
   });
 
   it('watches ref replacement as well as nested edits', async () => {

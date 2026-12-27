@@ -12,7 +12,7 @@ npm install vue-autosave
 
 Requires Vue `^3.4.0`. The package is ESM-only, has no runtime dependency besides its Vue peer, and is safe to import during SSR.
 
-The current build is 11.7 kB raw / 2.9 kB gzip (measured from `dist/index.js`; source maps and Vue excluded).
+The current build is 11.9 kB raw / 3.0 kB gzip (measured from `dist/index.js`; source maps and Vue excluded).
 
 ## Quick start
 
@@ -47,7 +47,7 @@ const autosave = useAutoSave(form, {
 ```ts
 interface AutoSaveOptions<T> {
   saveFn: (snapshot: T, context: { signal: AbortSignal }) => Promise<void>;
-  delay?: number;                    // default: 800
+  delay?: number;                    // ms, 0 to 2147483647; default: 800
   immediate?: boolean;               // default: false
   enabled?: Ref<boolean> | boolean;  // default: true
   onSuccess?: (snapshot: T) => void;
@@ -70,14 +70,14 @@ The return value exposes:
 
 ### Status behavior
 
-The normal path is `idle → scheduled → saving → saved`. A failed save produces `error` and leaves the form dirty; there is no automatic retry. A later edit schedules the newest data, while `retry()` makes the recovery explicit without an edit. Pausing does not cancel an in-flight save, but it prevents the next queued save from starting.
+The normal path is `idle → scheduled → saving → saved`. A failed save produces `error` and leaves the form dirty; there is no automatic retry. This includes edits made while the failed request was running: they are kept but not sent until the next edit, `flush()`, or `retry()`. A later edit schedules the newest data, while `retry()` makes the recovery explicit without an edit. Pausing does not cancel an in-flight save, but it prevents the next queued save from starting.
 
 ## Semantics and limitations
 
 - The initial value is treated as the baseline and is not saved unless `immediate: true`.
 - Rapid changes reset the debounce timer. While a request is running, only the newest waiting snapshot is retained.
 - A snapshot is a deep plain-data clone; `saveFn` never receives the live reactive object.
-- Supported values are JSON-compatible plain data: objects, arrays, strings, finite numbers, booleans, and `null`. Cycles, `undefined`, functions, `Date`, `Map`, `Set`, `File`, and class instances are rejected.
+- Supported values are JSON-compatible plain data: objects, arrays, strings, finite numbers, booleans, and `null`. Cycles, `undefined`, sparse arrays, functions, `Date`, `Map`, `Set`, `File`, and class instances are rejected.
 - Object equality is key-order independent. Reverting to the last saved value clears pending work when safe.
 - Stopping or unmounting during the debounce delay discards the pending edit. Await `flush()` before leaving if that edit matters.
 - `AbortController` is best effort. Aborting does not prove that a server did not commit the request.
